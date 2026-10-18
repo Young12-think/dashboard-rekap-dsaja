@@ -847,10 +847,10 @@ import time
 import socket
 
 SSH_CONFIG = {
-    'host': os.getenv('SSH_VPS_IP', '157.15.40.39'),
+    'host': os.getenv('SSH_VPS_IP', 'your_ssh_ip'),
     'port': 22,
-    'username': os.getenv('SSH_USER', 'ubuntu'),
-    'password': os.getenv('SSH_PASSWORD', 'raimu123'),
+    'username': os.getenv('SSH_USER', 'your_user ssh'),
+    'password': os.getenv('SSH_PASSWORD', 'your_pasword'),
 }
 
 # ── Reverse Tunnel: expose localhost:8000 → VPS:8080 (agar web bisa diakses via VPS) ──
