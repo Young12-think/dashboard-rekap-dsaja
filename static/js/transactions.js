@@ -453,158 +453,7 @@ function buildTransactionHeader(typeKey) {
     thead.innerHTML = `<tr>${headerCells}</tr>`;
 }
 
-/** Render the current page of data (pagination) */
-function renderTransactionPage(typeKey) {
-    const config = TRANSACTION_TYPES[typeKey];
-    const tbody = document.getElementById('transactionTableBody');
-
-    // Helper functions untuk normalisasi
-    const normalizeStr = (str) => (str || '').toString().toLowerCase().replace(/\s+/g, '');
-    const parseTimeMs = (tgl, jam) => {
-        if (!jam) return 0;
-        let datePart = (tgl || '').split(' ')[0];
-        if (datePart.includes('/')) {
-            const p = datePart.split('/');
-            if (p.length === 3) datePart = `${p[2]}-${p[1]}-${p[0]}`; 
-        }
-        const ms = new Date(`${datePart}T${jam}`).getTime();
-        return isNaN(ms) ? 0 : ms;
-    };
-
-    // Fungsi untuk ngecek apakah 2 baris itu "Satu Grup"
-    const isSameGroup = (rowA, rowB) => {
-        if (typeKey !== 'gula') return false;
-        const nopolA = normalizeStr(rowA.nopol);
-        const supirA = normalizeStr(rowA.supir);
-        const timeA = parseTimeMs(rowA.tanggal_keluar, rowA.jam_keluar);
-
-        const nopolB = normalizeStr(rowB.nopol);
-        const supirB = normalizeStr(rowB.supir);
-        const timeB = parseTimeMs(rowB.tanggal_keluar, rowB.jam_keluar);
-
-        return nopolA !== '' && nopolA === nopolB && supirA === supirB && Math.abs(timeA - timeB) <= (30 * 60000);
-    };
-
-    // ============================================================
-    // 1. SMART PAGINATION: Hitung batas halaman agar grup tidak putus
-    // ============================================================
-    let pageStarts = [0];
-    let currentStart = 0;
-    
-    while (currentStart < txAllData.length) {
-        let nextCut = currentStart + TX_PAGE_SIZE; // Standarnya potong per 25
-        
-        if (nextCut >= txAllData.length) break;
-        
-        // Logika Pintar: Kalau pas dipotong ternyata memisahkan grup Gula, perpanjang potongannya!
-        if (typeKey === 'gula') {
-            while (nextCut < txAllData.length) {
-                // Cek baris persis sebelum potongan vs sesudah potongan
-                if (isSameGroup(txAllData[nextCut - 1], txAllData[nextCut])) {
-                    nextCut++; // Bawa baris itu masuk ke halaman ini (jangan dipisah)
-                } else {
-                    break; // Aman, bukan grup yang sama, potong disini
-                }
-            }
-        }
-        
-        pageStarts.push(nextCut);
-        currentStart = nextCut;
-    }
-
-    const totalPages = pageStarts.length;
-    // Jaga-jaga kalau filter diubah dan halaman sekarang jadi kelewatan batas
-    if (txCurrentPage >= totalPages) txCurrentPage = Math.max(0, totalPages - 1);
-
-    const startIdx = pageStarts[txCurrentPage];
-    const endIdx = pageStarts[txCurrentPage + 1] || txAllData.length;
-    
-    // Ambil data khusus halaman ini (ukuran halamannya sekarang elastis/dinamis)
-    const pageData = JSON.parse(JSON.stringify(txAllData.slice(startIdx, endIdx)));
-
-    const countEl = document.getElementById('txResultCount');
-    if (countEl) countEl.textContent = `${txAllData.length} data ditemukan`;
-
-    // ============================================================
-    // 2. PRE-PROCESSING: Deteksi & Tandai Rowspan Khusus Gula (Netto)
-    // ============================================================
-    if (typeKey === 'gula') {
-        for (let i = 0; i < pageData.length; i++) {
-            if (pageData[i].skipNetto) continue; 
-
-            const nopolA = normalizeStr(pageData[i].nopol);
-            const supirA = normalizeStr(pageData[i].supir);
-            const timeA = parseTimeMs(pageData[i].tanggal_keluar, pageData[i].jam_keluar);
-            
-            let rowspanCount = 1;
-
-            for (let j = i + 1; j < pageData.length; j++) {
-                const nopolB = normalizeStr(pageData[j].nopol);
-                const supirB = normalizeStr(pageData[j].supir);
-                const timeB = parseTimeMs(pageData[j].tanggal_keluar, pageData[j].jam_keluar);
-
-                if (nopolA !== '' && nopolA === nopolB && supirA === supirB && Math.abs(timeA - timeB) <= (30 * 60000)) {
-                    rowspanCount++;
-                    pageData[j].skipNetto = true; 
-                } else {
-                    break;
-                }
-            }
-            pageData[i].nettoRowspan = rowspanCount;
-        }
-    }
-
-    // ============================================================
-    // 3. RENDERING HTML TABEL
-    // ============================================================
-    tbody.innerHTML = pageData.map((row, idx) => {
-        const rowNum = startIdx + idx + 1; // Penomoran tabel tetap akurat
-        let cells = `<td class="row-num">${rowNum}</td>`;
-        
-        cells += config.columns.map(col => {
-            if (col.key === 'qty_netto' && typeKey === 'gula' && row.skipNetto) {
-                return ''; // Jangan gambar sel ini (karena di-merge dari atas)
-            }
-
-            let val = row[col.key];
-
-            // === FORMAT KHUSUS TOLERANSI ===
-            if (col.key === 'berat_rata2_karung' && val !== null && val !== undefined && val !== '') {
-                let numVal = parseFloat(String(val).replace(',', '.'));
-                if (!isNaN(numVal)) {
-                    if (numVal >= 1000) numVal = numVal / 100;
-                    val = numVal.toFixed(2).replace('.', ','); // Format 50,24
-                }
-                return `<td class="">${val}</td>`;
-            }
-
-            if (col.key === 'qty_netto' && val !== null && val !== undefined && val !== '') {
-                val = Math.abs(parseFloat(val) || 0);
-            }
-
-            if (val === null || val === undefined || val === '') val = '-';
-            if (col.format === 'number' && val !== '-') val = fmt(val);
-            if (col.format === 'decimal' && val !== '-') val = fmtDecimal(val);
-            if (col.bold && val !== '-') val = `<strong>${val}</strong>`;
-            
-            const cls = (col.format === 'number' && (val === '-' || val === '0')) ? 'zero-val' : '';
-            
-            let attr = '';
-            if (col.key === 'qty_netto' && typeKey === 'gula' && row.nettoRowspan > 1) {
-                attr = ` rowspan="${row.nettoRowspan}" style="vertical-align: middle; background-color: rgba(88,166,255,0.05);"`;
-            }
-
-            return `<td class="${cls}"${attr}>${val}</td>`;
-        }).join('');
-        
-        return `<tr>${cells}</tr>`;
-    }).join('');
-
-    // Update navigasi halamannya
-    buildPagination(typeKey, totalPages);
-}
-
-/** Build pagination UI */
+/** Render the current page of data (server-side pagination) */
 function renderTransactionPage(typeKey, pageData, totalRows) {
     const config = TRANSACTION_TYPES[typeKey];
     const tbody = document.getElementById('transactionTableBody');
@@ -650,7 +499,7 @@ function renderTransactionPage(typeKey, pageData, totalRows) {
         const remarks = String(row.remarks || '').toLowerCase();
         const tokenList = getRemarkTokens(row);
         const tokens = new Set(tokenList);
-        if (['over', 'tambahan', 'susulan'].some(marker => tokens.has(marker))) return true;
+        if (['over', 'overdo', 'tambahan', 'susulan'].some(marker => tokens.has(marker))) return true;
         if (tokens.has('do') && tokenList.some(isOverLike)) return true;
         return ['do', 'dari', 'spt'].every(token => tokens.has(token)) && /\d{5,}/.test(remarks);
     };
@@ -666,6 +515,12 @@ function renderTransactionPage(typeKey, pageData, totalRows) {
     const isSameGroup = (rowA, rowB) => {
         if (typeKey !== 'gula' && typeKey !== 'molasses' && typeKey !== 'bagasse') return false;
 
+        // Prioritaskan hasil grouping resmi dari backend agar tabel 100% sinkron dengan Summary Card
+        if (rowA._group_idx !== undefined && rowA._group_idx !== null &&
+            rowB._group_idx !== undefined && rowB._group_idx !== null) {
+            return rowA._group_idx === rowB._group_idx;
+        }
+
         const nopolA = normalizeStr(rowA.nopol);
         const supirA = normalizeStr(rowA.supir);
         const timeA = parseTimeMs(rowA.tanggal_keluar, rowA.jam_keluar);
@@ -677,53 +532,53 @@ function renderTransactionPage(typeKey, pageData, totalRows) {
         const eventA = normalizeStr(rowA.truck_event_id);
         const eventB = normalizeStr(rowB.truck_event_id);
         if (eventA !== '' && eventA === eventB) return true;
-        if (nopolA === '' || nopolA !== nopolB || supirA !== supirB) return false;
+        if (nopolA === '' || nopolA !== nopolB) return false;
+        if (supirA !== '' && supirB !== '' && supirA !== supirB) return false;
         if (hasAnchorRelation(rowA, rowB)) return true;
-        if ((typeKey === 'molasses' || typeKey === 'bagasse') && (isSupplementary(rowA) || isSupplementary(rowB))) return true;
+        // Hanya baris lanjutan (rowB) yang supplementary yang menempel ke rowA,
+        // jangan sampai rowA yang supplementary menelan trip normal baru (rowB).
+        if ((typeKey === 'molasses' || typeKey === 'bagasse') && isSupplementary(rowB)) return true;
         return Math.abs(timeA - timeB) <= (30 * 60000);
     };
 
-    // SMART PAGINATION
-    let pageStarts = [0];
-    let currentStart = 0;
-    while (currentStart < txAllData.length) {
-        let nextCut = currentStart + 100; // Limit 100
-        if (nextCut >= txAllData.length) break;
-        if (typeKey === 'gula' || typeKey === 'molasses' || typeKey === 'bagasse') {
-            while (nextCut < txAllData.length) {
-                if (isSameGroup(txAllData[nextCut - 1], txAllData[nextCut])) nextCut++;
-                else break;
-            }
-        }
-        pageStarts.push(nextCut);
-        currentStart = nextCut;
-    }
-
-    // PRE-PROCESSING ROWSPAN & SPT TAMBAHAN
+    // PRE-PROCESSING ROWSPAN & SPT TAMBAHAN / 2 SPT NON-ADJACENT
     if (typeKey === 'gula' || typeKey === 'molasses' || typeKey === 'bagasse') {
         for (let i = 0; i < pageData.length; i++) {
-            if (pageData[i].skipNetto) continue; 
-            
-            // Tandai SPT tambahan/OVER DO, tetapi tetap gabungkan netto dengan
-            // truck asal jika anchor SPT atau identitas truck cocok.
-            if ((typeKey === 'molasses' || typeKey === 'bagasse') && isSupplementary(pageData[i])) {
+            pageData[i].skipNetto = false;
+            pageData[i].nettoRowspan = 1;
+            pageData[i].isTambahan = false;
+        }
+
+        for (let i = 0; i < pageData.length; i++) {
+            if (pageData[i].skipNetto) continue;
+
+            // Jika baris ini adalah duplikat/susulan yang terpisah (non-adjacent atau lintas halaman),
+            // tandai isTambahan agar netto dicoret dan tetap sinkron dengan Summary Card.
+            const hasBackendFlag = (pageData[i]._is_dup_netto !== undefined && pageData[i]._is_dup_netto !== null);
+            if (hasBackendFlag) {
+                if (pageData[i]._is_dup_netto) {
+                    pageData[i].isTambahan = true;
+                }
+            } else if ((typeKey === 'molasses' || typeKey === 'bagasse') && isSupplementary(pageData[i])) {
                 pageData[i].isTambahan = true;
+            } else {
+                for (let k = i - 1; k >= 0; k--) {
+                    if (isSameGroup(pageData[k], pageData[i])) {
+                        pageData[i].isTambahan = true;
+                        break;
+                    }
+                }
             }
 
-            const nopolA = normalizeStr(pageData[i].nopol);
-            const supirA = normalizeStr(pageData[i].supir);
-            const timeA = parseTimeMs(pageData[i].tanggal_keluar, pageData[i].jam_keluar);
             let rowspanCount = 1;
-
-            for (let j = i + 1; j < pageData.length; j++) {
-                const nopolB = normalizeStr(pageData[j].nopol);
-                const supirB = normalizeStr(pageData[j].supir);
-                const timeB = parseTimeMs(pageData[j].tanggal_keluar, pageData[j].jam_keluar);
-                if (isSameGroup(pageData[i], pageData[j])) {
-                    rowspanCount++;
-                    pageData[j].skipNetto = true; 
-                } else {
-                    break;
+            if (!pageData[i].isTambahan) {
+                for (let j = i + 1; j < pageData.length; j++) {
+                    if (isSameGroup(pageData[i], pageData[j])) {
+                        rowspanCount++;
+                        pageData[j].skipNetto = true;
+                    } else {
+                        break;
+                    }
                 }
             }
             pageData[i].nettoRowspan = rowspanCount;
@@ -737,7 +592,7 @@ function renderTransactionPage(typeKey, pageData, totalRows) {
         let cells = `<td class="row-num">${rowNum}</td>`;
         
         cells += config.columns.map(col => {
-            // Sembunyikan sel netto kalau dia adalah duplikat 30 menit
+            // Sembunyikan sel netto kalau dia adalah duplikat yang sudah di-merge rowspan
             if (col.key === 'qty_netto' && (typeKey === 'gula' || typeKey === 'molasses' || typeKey === 'bagasse') && row.skipNetto) return ''; 
 
             let val = row[col.key];
@@ -763,9 +618,9 @@ function renderTransactionPage(typeKey, pageData, totalRows) {
                 strVal = strVal.replace(',', '.');
                 val = Math.abs(parseFloat(strVal) || 0);
 
-                // VISUAL CUES: Coret Netto jika SPT Tambahan
+                // VISUAL CUES: Coret Netto jika 2 SPT / SPT Tambahan terpisah
                 if (row.isTambahan) {
-                    return `<td class=""><span style="text-decoration: line-through; color: var(--text-muted); font-size: 0.85em;" title="Netto tidak dihitung sebagai truck kedua (SPT susulan/OVER DO)">${fmt(val)}</span></td>`;
+                    return `<td class=""><span style="text-decoration: line-through; color: var(--text-muted); font-size: 0.85em;" title="Netto tidak dihitung sebagai truk kedua (2 SPT / SPT susulan / OVER DO)">${fmt(val)}</span></td>`;
                 }
             }
 

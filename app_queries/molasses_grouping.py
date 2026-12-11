@@ -15,7 +15,7 @@ from decimal import Decimal
 
 _ANCHOR_RE = re.compile(r"\d{5,}")
 _REMARK_TOKEN_RE = re.compile(r"[a-z0-9]+")
-_SUPPLEMENT_MARKERS = ("over", "tambahan", "susulan")
+_SUPPLEMENT_MARKERS = ("over", "overdo", "tambahan", "susulan")
 _DOC_FIELDS = (
     "Nomor_SPT",
     "Nomor_SPMSPB",
@@ -236,14 +236,21 @@ def aggregate_molasses_rows(rows):
 
     for group in groups:
         primary = group["primary"]
-        total_netto += parse_number(primary.get("Qty_Netto", primary.get("qty_netto")))
+        group_netto = parse_number(primary.get("Qty_Netto", primary.get("qty_netto")))
+        if group_netto == 0.0:
+            for row in group["rows"]:
+                candidate_netto = parse_number(row.get("Qty_Netto", row.get("qty_netto")))
+                if candidate_netto > 0.0:
+                    group_netto = candidate_netto
+                    break
+        total_netto += group_netto
         shift = primary.get("Shift", primary.get("shift"))
         try:
             shift = int(shift)
         except (TypeError, ValueError):
             shift = 0
         if shift in by_shift:
-            by_shift[shift]["tonase"] += parse_number(primary.get("Qty_Netto", primary.get("qty_netto")))
+            by_shift[shift]["tonase"] += group_netto
             by_shift[shift]["ritase"] += 1
 
         for row in group["rows"]:

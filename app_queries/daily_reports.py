@@ -68,7 +68,8 @@ def get_daily_delivery(date_from, date_to):
             
             mat_raw = str(row['material']).strip().upper()
             is_molasse = 'MOLASSE' in mat_raw or 'TETES' in mat_raw
-            is_supplementary = is_molasse and is_molasses_supplementary(row)
+            is_bagasse = 'BAGASSE' in mat_raw or 'BAGGASE' in mat_raw or 'AMPAS' in mat_raw
+            is_supplementary = (is_molasse or is_bagasse) and is_molasses_supplementary(row)
             anchor_numbers = molasses_anchor_numbers(row)
             
             matched_truck_id = None
@@ -283,6 +284,7 @@ def get_daily_limbah(date_from, date_to):
            OR t.ItemName LIKE '%BOTTOM ASH%'
           )
           AND t.ItemName IS NOT NULL AND TRIM(t.ItemName) != ''
+          AND COALESCE(t.Qty_Netto, 0) > 0
         /* GROUP BY pakai alias biar otomatis tergabung rapi */
         GROUP BY material, shift, customer, nomor_po
         ORDER BY material, shift, customer

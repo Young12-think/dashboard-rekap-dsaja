@@ -66,7 +66,15 @@ def _dedup_cte():
                      AND TIMESTAMPDIFF(MINUTE, w.prev_dt, w.full_dt) <= 30
                 THEN 1
                 ELSE 0
-            END AS is_dup
+            END AS is_dup,
+            CASE
+                WHEN (
+                    UPPER(COALESCE(w.ItemName, '')) LIKE '%FILTER CAKE%'
+                    OR UPPER(COALESCE(w.ItemName, '')) LIKE '%BLOTONG%'
+                ) AND COALESCE(w.Qty_Netto, 0) = 0
+                THEN NULL
+                ELSE w.NoSystem
+            END AS NoSystem_For_Ritase
         FROM WithPrev w
     )"""
 
@@ -139,6 +147,45 @@ def _get_molasses_daily_aggregate(date_str):
     return aggregate_molasses_rows(rows) if rows else None
 
 
+def _get_bagasse_daily_aggregate(date_str):
+    """Use the same physical-truck grouping as the transaction page for Bagasse."""
+    sql = """
+        SELECT *
+        FROM data_timbang
+        WHERE Tanggal_Keluar_Clean = %s
+          AND (
+              UPPER(COALESCE(ItemName, '')) LIKE '%BAGAS%'
+              OR UPPER(COALESCE(ItemName, '')) LIKE '%BAGGAS%'
+              OR UPPER(COALESCE(ItemName, '')) LIKE '%AMPAS%'
+          )
+        ORDER BY Tanggal_Keluar_Clean ASC, Jam_Keluar ASC, id ASC
+    """
+    rows = dec(query(sql, (date_str,))) or []
+    return aggregate_molasses_rows(rows) if rows else None
+
+
+def _is_bagasse_type(type_name):
+    t = str(type_name or '').strip().upper()
+    return ('BAGAS' in t) or ('BAGGAS' in t) or ('AMPAS' in t)
+
+
+def _bagasse_production_row(aggregate, label='BAGASSE'):
+    if not aggregate or aggregate['total_ritase'] == 0:
+        return None
+    by_shift = aggregate['by_shift']
+    return {
+        'type': label,
+        'shift1_tonase': by_shift[1]['tonase'],
+        'shift1_ritase': by_shift[1]['ritase'],
+        'shift2_tonase': by_shift[2]['tonase'],
+        'shift2_ritase': by_shift[2]['ritase'],
+        'shift3_tonase': by_shift[3]['tonase'],
+        'shift3_ritase': by_shift[3]['ritase'],
+        'today_tonase': aggregate['total_netto'],
+        'today_ritase': aggregate['total_ritase'],
+    }
+
+
 def _molasses_production_row(aggregate):
     if not aggregate or aggregate['total_ritase'] == 0:
         return None
@@ -208,16 +255,16 @@ def get_production_data(date_str):
             END AS type,
             SUM(CASE WHEN t1.ItemName LIKE '%GULA%' THEN 0 ELSE (CASE WHEN t1.Shift=1 THEN COALESCE(t1.Qty_Netto,0)/tc.jml_tiket ELSE 0 END) END) +
                 COALESCE(MAX(gs.gula_shift1), 0) AS shift1_tonase,
-            COUNT(DISTINCT CASE WHEN t1.Shift=1 THEN t1.NoSystem END) AS shift1_ritase,
+            COUNT(DISTINCT CASE WHEN t1.Shift=1 THEN t1.NoSystem_For_Ritase END) AS shift1_ritase,
             SUM(CASE WHEN t1.ItemName LIKE '%GULA%' THEN 0 ELSE (CASE WHEN t1.Shift=2 THEN COALESCE(t1.Qty_Netto,0)/tc.jml_tiket ELSE 0 END) END) +
                 COALESCE(MAX(gs.gula_shift2), 0) AS shift2_tonase,
-            COUNT(DISTINCT CASE WHEN t1.Shift=2 THEN t1.NoSystem END) AS shift2_ritase,
+            COUNT(DISTINCT CASE WHEN t1.Shift=2 THEN t1.NoSystem_For_Ritase END) AS shift2_ritase,
             SUM(CASE WHEN t1.ItemName LIKE '%GULA%' THEN 0 ELSE (CASE WHEN t1.Shift=3 THEN COALESCE(t1.Qty_Netto,0)/tc.jml_tiket ELSE 0 END) END) +
                 COALESCE(MAX(gs.gula_shift3), 0) AS shift3_tonase,
-            COUNT(DISTINCT CASE WHEN t1.Shift=3 THEN t1.NoSystem END) AS shift3_ritase,
+            COUNT(DISTINCT CASE WHEN t1.Shift=3 THEN t1.NoSystem_For_Ritase END) AS shift3_ritase,
             SUM(CASE WHEN t1.ItemName LIKE '%GULA%' THEN 0 ELSE COALESCE(t1.Qty_Netto,0)/tc.jml_tiket END) +
                 COALESCE(MAX(gs.gula_total), 0) AS today_tonase,
-            COUNT(DISTINCT t1.NoSystem) AS today_ritase
+            COUNT(DISTINCT t1.NoSystem_For_Ritase) AS today_ritase
         FROM Cleaned t1
         JOIN TicketCounts tc ON t1.NoSystem = tc.NoSystem
         LEFT JOIN GulaSpbTotals gs ON gs.gula_type = CASE
@@ -233,12 +280,17 @@ def get_production_data(date_str):
     """
     data = dec(query(sql, (lb_start, date_str, date_str, date_str, date_str)))
     if not data:
+        rows_out = []
         molasses_row = _molasses_production_row(_get_molasses_daily_aggregate(date_str))
-        return [molasses_row] if molasses_row else []
+        if molasses_row:
+            rows_out.append(molasses_row)
+        bagasse_row = _bagasse_production_row(_get_bagasse_daily_aggregate(date_str))
+        if bagasse_row:
+            rows_out.append(bagasse_row)
+        return rows_out
 
-    # Replace only the Molasses row. Other production categories keep their
-    # existing SQL aggregation, while Molasses uses the transaction rules for
-    # double-SPT and anchored OVER DO rows.
+    # Replace Molasses and Bagasse rows so dashboard production uses the exact
+    # same transaction rules for double-SPT and anchored OVER DO / SPT susulan rows.
     molasses_row = _molasses_production_row(_get_molasses_daily_aggregate(date_str))
     if molasses_row:
         replaced = False
@@ -249,6 +301,19 @@ def get_production_data(date_str):
                 break
         if not replaced:
             data.append(molasses_row)
+
+    bagasse_agg = _get_bagasse_daily_aggregate(date_str)
+    if bagasse_agg and bagasse_agg['total_ritase']:
+        existing_bagasse = [row for row in data if _is_bagasse_type(row.get('type'))]
+        label = existing_bagasse[0].get('type', 'BAGASSE') if existing_bagasse else 'BAGASSE'
+        bagasse_row = _bagasse_production_row(bagasse_agg, label=label)
+        if existing_bagasse:
+            existing_bagasse[0].update(bagasse_row)
+            if len(existing_bagasse) > 1:
+                first_id = id(existing_bagasse[0])
+                data = [row for row in data if not _is_bagasse_type(row.get('type')) or id(row) == first_id]
+        else:
+            data.append(bagasse_row)
     fc_sub = {"type": "➡️ TOTAL TODAY FILTER CAKE", "shift1_tonase": 0, "shift1_ritase": 0, "shift2_tonase": 0, "shift2_ritase": 0, "shift3_tonase": 0, "shift3_ritase": 0, "today_tonase": 0, "today_ritase": 0}
     fa_sub = {"type": "➡️ TOTAL TODAY FLY ASH", "shift1_tonase": 0, "shift1_ritase": 0, "shift2_tonase": 0, "shift2_ritase": 0, "shift3_tonase": 0, "shift3_ritase": 0, "today_tonase": 0, "today_ritase": 0}
     has_fc = False; has_fa = False
@@ -288,7 +353,7 @@ def get_summary_data(date_str):
                 THEN (SELECT total_spb FROM AllGulaSpb)
                 ELSE SUM(COALESCE(t1.Qty_Netto, 0) / tc.jml_tiket)
             END AS total_tonase,
-            COUNT(DISTINCT t1.NoSystem) AS total_ritase
+            COUNT(DISTINCT t1.NoSystem_For_Ritase) AS total_ritase
         FROM Cleaned t1 JOIN TicketCounts tc ON t1.NoSystem = tc.NoSystem
         WHERE t1.Tanggal_Keluar_Clean = %s AND t1.is_dup = 0 AND t1.ItemName IS NOT NULL AND t1.ItemName != ''
         GROUP BY 1 ORDER BY total_tonase DESC
@@ -306,6 +371,17 @@ def get_summary_data(date_str):
         summary['MOLASSES'] = {
             'tonase': molasses['total_netto'],
             'ritase': molasses['total_ritase'],
+        }
+
+    bagasse = _get_bagasse_daily_aggregate(date_str)
+    if bagasse and bagasse['total_ritase']:
+        bagasse_keys = [k for k in list(summary.keys()) if _is_bagasse_type(k)]
+        target_key = bagasse_keys[0] if bagasse_keys else 'BAGASSE'
+        for extra_key in bagasse_keys[1:]:
+            summary.pop(extra_key, None)
+        summary[target_key] = {
+            'tonase': bagasse['total_netto'],
+            'ritase': bagasse['total_ritase'],
         }
     return summary
 

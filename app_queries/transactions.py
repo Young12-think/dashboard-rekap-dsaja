@@ -106,31 +106,43 @@ def get_transaction_data(date_from, date_to, item_filters, po_filter=None, searc
             return dt_obj.timestamp() * 1000
         except: return 0
 
-    if is_molasses:
+    if is_molasses or is_bagasse:
         # Keep every SPT row visible, but count physical truck/netto once per
-        # shared event, 30-minute double-SPT group, or anchored OVER DO row.
-        molasses = aggregate_molasses_rows(all_data)
-        total_netto = molasses['total_netto']
-        total_spm = molasses['total_qty_spm']
-        total_ritase = molasses['total_ritase']
-        total_spt = molasses['total_spt']
+        # shared event, 30-minute double-SPT group, or anchored OVER DO / SPT susulan row.
+        grouped = aggregate_molasses_rows(all_data)
+        total_netto = grouped['total_netto']
+        total_spm = grouped['total_qty_spm']
+        total_ritase = grouped['total_ritase']
+        total_spt = grouped['total_spt']
+        for group_idx, group in enumerate(grouped['groups']):
+            primary_id = id(group['primary'])
+            for row in group['rows']:
+                row['_group_idx'] = group_idx
+                row['_is_dup_netto'] = (id(row) != primary_id)
     else:
         for r in all_data:
             netto = parse_angka(r.get('Qty_Netto')); spm = parse_angka(r.get('Qty_SPMSPB'))
             total_spm += spm
             spt = r.get('Nomor_SPT') or r.get('Nomor_SPMSPB') or r.get('Nomor_SPPB') or r.get('Nomor_SPTA')
             if spt and str(spt).strip() not in ('', '-'): unique_spt.add(str(spt).strip())
-            if is_gula or is_bagasse:
+            if is_gula:
                 nopol = normalize_str(r.get('Nopol')); supir = normalize_str(r.get('Supir'))
                 vk = f"{nopol}_{supir}"
                 tms = parse_time(r.get('Tanggal_Keluar'), r.get('Jam_Keluar'))
-                is_dup = False
+                matched_idx = None
                 if tms > 0 and nopol:
-                    for v in truck_visits:
-                        if v['key'] == vk and abs(v['time'] - tms) <= 1800000: is_dup = True; break
-                if not is_dup:
+                    for idx_v, v in enumerate(truck_visits):
+                        if v['key'] == vk and abs(v['time'] - tms) <= 1800000:
+                            matched_idx = idx_v
+                            break
+                if matched_idx is None:
                     total_netto += netto
+                    matched_idx = len(truck_visits)
                     truck_visits.append({'key': vk if nopol else f"kosong_{len(truck_visits)}", 'time': tms})
+                    r['_is_dup_netto'] = False
+                else:
+                    r['_is_dup_netto'] = True
+                r['_group_idx'] = matched_idx
             elif is_tebu:
                 total_netto += netto
                 spta = normalize_str(r.get('Nomor_SPTA') or r.get('Nomor_SPMSPB'))
@@ -139,7 +151,7 @@ def get_transaction_data(date_from, date_to, item_filters, po_filter=None, searc
             else:
                 total_netto += netto
 
-        if is_gula or is_bagasse: total_ritase = len(truck_visits)
+        if is_gula: total_ritase = len(truck_visits)
         elif is_tebu: total_ritase = len(tebu_visits) if tebu_visits else len(all_data)
         else: total_ritase = len(unique_tickets) if unique_tickets else len(all_data)
         total_spt = len(unique_spt)
